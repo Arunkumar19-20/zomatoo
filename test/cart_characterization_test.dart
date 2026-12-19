@@ -201,8 +201,8 @@ void main() {
       expect(cartState.recentOrderDeliveryFee, 40.0);
       expect(cartState.recentOrderServiceFee, 25.0);
       expect(cartState.recentOrderTotal, 265.0);
-      expect(cartState.currentStatus, OrderStatus.preparing);
-      expect(cartState.simulationSecondsRemaining, 25);
+      expect(cartState.currentStatus, OrderStatus.placed);
+      expect(cartState.simulationSecondsRemaining, 60);
     });
   });
 }

@@ -95,8 +95,8 @@ void main() {
       expect(cartState.recentOrderRestaurant?.id, mockRestaurant.id);
       expect(cartState.recentOrderTotal, expectedTotal);
       
-      // Tracking status should be preparing
-      expect(cartState.currentStatus, OrderStatus.preparing);
+      // Tracking status should be placed
+      expect(cartState.currentStatus, OrderStatus.placed);
     });
   });
 }

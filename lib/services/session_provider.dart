@@ -41,18 +41,41 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
   String get effectiveRole => _user?.role ?? _selectedRole;
 
   void setSelectedRole(String role) {
-    _selectedRole = role;
+    _selectedRole = normalizeRole(role);
     notifyListeners();
+  }
+
+  /// Normalizes role strings to standard keys: OWNER, DELIVERY, ADMIN, CUSTOMER.
+  /// Handles aliases and typos like RESTAURANT, RESTURENT, etc.
+  static String normalizeRole(String? role) {
+    if (role == null) return 'CUSTOMER';
+    final r = role.trim().toUpperCase();
+    if (r == 'OWNER' ||
+        r == 'RESTAURANT' ||
+        r == 'RESTURENT' ||
+        r == 'RESTAURANT_OWNER' ||
+        r == 'MERCHANT') {
+      return 'OWNER';
+    }
+    if (r == 'DELIVERY' ||
+        r == 'DELIVERY_PARTNER' ||
+        r == 'RIDER' ||
+        r == 'DRIVER') {
+      return 'DELIVERY';
+    }
+    if (r == 'ADMIN' || r == 'ADMINISTRATOR') {
+      return 'ADMIN';
+    }
+    return 'CUSTOMER';
   }
 
   /// Default email mapping to real users present in the PostgreSQL database.
   static String defaultEmailForRole(String role) {
-    switch (role.toUpperCase()) {
+    final normalized = normalizeRole(role);
+    switch (normalized) {
       case 'OWNER':
-      case 'RESTAURANT':
         return 'arunkumar2006.d@gmail.com';
       case 'DELIVERY':
-      case 'DELIVERY_PARTNER':
         return 'rahul.singh@gmail.com';
       case 'ADMIN':
         return 'admin1@zomato.com';
@@ -63,12 +86,11 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static String defaultNameForRole(String role) {
-    switch (role.toUpperCase()) {
+    final normalized = normalizeRole(role);
+    switch (normalized) {
       case 'OWNER':
-      case 'RESTAURANT':
         return 'Arun Kumar';
       case 'DELIVERY':
-      case 'DELIVERY_PARTNER':
         return 'Rahul Singh';
       case 'ADMIN':
         return 'Admin One';
@@ -80,12 +102,11 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Returns the appropriate dashboard route for a given user role.
   static String routeForRole(String? role) {
-    switch (role?.toUpperCase()) {
+    final normalized = normalizeRole(role);
+    switch (normalized) {
       case 'OWNER':
-      case 'RESTAURANT':
         return '/restaurant-dashboard';
       case 'DELIVERY':
-      case 'DELIVERY_PARTNER':
         return '/delivery-dashboard';
       case 'ADMIN':
         return '/admin-dashboard';
@@ -101,10 +122,12 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Sign-in using real backend HS256 tokens matching the PostgreSQL database users.
   Future<void> loginAsDemo(String role, {String? email, String? name}) async {
-    final resolvedRole = role.toUpperCase();
+    final resolvedRole = normalizeRole(role);
     final resolvedEmail = email ?? defaultEmailForRole(resolvedRole);
     final resolvedName = name ?? defaultNameForRole(resolvedRole);
     final realToken = JwtHelper.generateBackendToken(resolvedEmail, resolvedRole);
+
+    debugPrint('[AUTH] loginAsDemo → role="$resolvedRole" email="$resolvedEmail"');
 
     ApiClient.instance.setToken(realToken);
 
@@ -115,46 +138,54 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
       role: resolvedRole,
       emailVerified: true,
     );
+    debugPrint('[AUTH] _user.role="${_user?.role}" _selectedRole="$_selectedRole"');
     notifyListeners();
 
     // Fetch real profile details from the database
     await Future.wait([
       _fetchUserProfile(),
-      _fetchCustomerProfile(),
+      // Only fetch customer profile for CUSTOMER role
+      if (resolvedRole == 'CUSTOMER') _fetchCustomerProfile(),
     ]);
+    debugPrint('[AUTH] After profile fetch → _user.role="${_user?.role}" _selectedRole="$_selectedRole"');
   }
 
   /// Logs in with email and password using the native Spring Boot endpoint.
   Future<void> loginWithCredentials(String email, String password) async {
     await AuthService.instance.login(email, password);
+    final normRole = normalizeRole(AuthService.instance.role);
+    _selectedRole = normRole;
     _user = AppUser(
       userId: AuthService.instance.userId,
       name: AuthService.instance.name,
       email: AuthService.instance.email,
-      role: AuthService.instance.role,
+      role: normRole,
       emailVerified: AuthService.instance.isEmailVerified,
     );
     notifyListeners();
 
     await Future.wait([
       _fetchUserProfile(),
-      if (AuthService.instance.role == 'CUSTOMER') _fetchCustomerProfile(),
+      if (normRole == 'CUSTOMER') _fetchCustomerProfile(),
     ]);
   }
 
   /// Called after a successful Google OAuth login or legacy redirect.
   Future<void> login(String token, String email, String role) async {
+    final normRole = normalizeRole(role);
     ApiClient.instance.setToken(token);
+    _selectedRole = normRole;
     _user = AppUser(
       email: email,
-      role: role,
+      role: normRole,
       emailVerified: true,
     );
     notifyListeners();
 
     await Future.wait([
       _fetchUserProfile(),
-      _fetchCustomerProfile(),
+      // Only fetch customer profile for CUSTOMER role
+      if (normRole == 'CUSTOMER') _fetchCustomerProfile(),
     ]);
   }
 
@@ -168,18 +199,24 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
     await AuthService.instance.restoreSession();
 
     if (AuthService.instance.isLoggedIn) {
+      final rawRole = AuthService.instance.role;
+      final normRole = (rawRole != null && rawRole.isNotEmpty)
+          ? normalizeRole(rawRole)
+          : _selectedRole;
+      _selectedRole = normRole;
       _user = AppUser(
         userId: AuthService.instance.userId,
         name: AuthService.instance.name,
         email: AuthService.instance.email,
-        role: AuthService.instance.role,
+        role: normRole,
         emailVerified: AuthService.instance.isEmailVerified,
       );
       notifyListeners();
 
       await Future.wait([
         _fetchUserProfile(),
-        if (AuthService.instance.role == 'CUSTOMER') _fetchCustomerProfile(),
+        // Only fetch customer profile for CUSTOMER role
+        if (_selectedRole == 'CUSTOMER') _fetchCustomerProfile(),
       ]);
     }
   }
@@ -189,22 +226,31 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final svc = UserService();
       final profile = await svc.getUserProfile();
+      final keptRole = _selectedRole.isNotEmpty ? _selectedRole : (_user?.role ?? profile.role);
+      debugPrint('[AUTH] _fetchUserProfile: DB role="${profile.role}" keeping="$keptRole"');
       _user = AppUser(
         userId: profile.userId,
         name: profile.name,
         email: profile.email ?? _user?.email,
-        role: profile.role ?? _user?.role,
+        role: keptRole,
         emailVerified: profile.emailVerified,
       );
       AuthService.instance.updateEmailVerified(profile.emailVerified);
       notifyListeners();
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[AUTH] _fetchUserProfile error: $e');
       // Not fatal — name and email fall back to JWT fields
     }
   }
 
   Future<void> _fetchCustomerProfile() async {
+    // Only valid for CUSTOMER role — other roles will get 403 from the backend
     if (!ApiClient.instance.isLoggedIn) return;
+    final role = _selectedRole.isNotEmpty ? _selectedRole : (_user?.role ?? '');
+    if (role != 'CUSTOMER') {
+      debugPrint('[AUTH] _fetchCustomerProfile skipped for role="$role"');
+      return;
+    }
     _loadingProfile = true;
     notifyListeners();
     try {
@@ -225,3 +271,4 @@ class SessionProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 }
+

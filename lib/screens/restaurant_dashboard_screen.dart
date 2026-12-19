@@ -4,7 +4,7 @@ import '../theme/app_theme.dart';
 import '../services/session_provider.dart';
 import '../services/restaurant_service.dart';
 import '../services/menu_service.dart';
-import '../services/delivery_service.dart';
+import '../services/order_service.dart';
 import '../services/dish_search_service.dart';
 import '../services/api_client.dart';
 import '../widgets/owner/add_dish_dialog.dart';
@@ -13,6 +13,7 @@ import '../models/insights_models.dart';
 import '../models/owner_insights_state.dart';
 import '../repositories/insights_repository.dart';
 import '../models/models.dart';
+import '../models/cart_state.dart';
 import '../widgets/scale_tap.dart';
 import '../widgets/role_switcher_dialog.dart';
 
@@ -31,7 +32,12 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
 
   Restaurant? _restaurant;
   List<MenuItem> _menuItems = [];
-  List<DeliveryModel> _deliveries = [];
+  List<OrderModel> _orders = [];
+
+  static const Color _orangeDark = Color(0xFFBF360C);
+  static const Color _orange = Color(0xFFE64A19);
+  static const Color _orangeLight = Color(0xFFFF7043);
+  static const Color _bg = Color(0xFFF5F6FA);
 
   @override
   void initState() {
@@ -54,14 +60,12 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
 
       final restSvc = RestaurantService();
       final menuSvc = MenuService();
-      final delSvc = DeliveryService();
+      final orderSvc = OrderService();
 
       final allRestaurants = await restSvc.getAll().catchError((_) => <Restaurant>[]);
 
-      // Try to find the restaurant belonging to the logged-in owner
       Restaurant? myRestaurant;
       if (userEmail != null) {
-        // Match by ownerEmail field or fall back to first
         try {
           myRestaurant = allRestaurants.firstWhere(
             (r) => r.ownerEmail?.toLowerCase() == userEmail.toLowerCase(),
@@ -75,11 +79,20 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
       }
 
       final items = await menuSvc.getAllItems().catchError((_) => <MenuItem>[]);
-      final delList = await delSvc.getAll().catchError((_) => <DeliveryModel>[]);
 
-      // Filter menu items to this restaurant
+      // Fetch orders for this restaurant or all orders from the real database
+      List<OrderModel> orderList = [];
+      if (myRestaurant?.id != null) {
+        orderList = await orderSvc.getOrdersByRestaurant(myRestaurant!.id!).catchError((_) => <OrderModel>[]);
+      }
+      if (orderList.isEmpty) {
+        orderList = await orderSvc.getAllOrders().catchError((_) => <OrderModel>[]);
+      }
+      // Sort newest orders first
+      orderList.sort((a, b) => (b.orderId ?? 0).compareTo(a.orderId ?? 0));
+
       final myItems = myRestaurant?.id != null
-          ? items.where((i) => i.restaurantId == myRestaurant!.id).toList()
+          ? items.where((i) => i.restaurantId == myRestaurant!.id || (i.restaurantId == null && i.categoryName == null)).toList()
           : items;
 
       if (mounted) {
@@ -87,12 +100,45 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
           _restaurant = myRestaurant;
           _isOpen = _restaurant?.isOpen ?? true;
           _menuItems = myItems;
-          _deliveries = delList;
+          _orders = orderList;
           _loading = false;
         });
       }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _updateOrderStatus(int orderId, String newStatus) async {
+    try {
+      await OrderService().updateStatus(orderId, newStatus);
+      // Synchronize with customer order tracking in real time
+      if (mounted) {
+        context.read<CartState>().updateFromBackendStatus(newStatus);
+      }
+      _loadDatabaseDetails();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: _orange,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text('Order #$orderId marked as $newStatus in PostgreSQL ✅'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Colors.red.shade700,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text('Failed to update order #$orderId: $e'),
+          ),
+        );
+      }
     }
   }
 
@@ -107,10 +153,12 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
+          behavior: SnackBarBehavior.floating,
           content: Text(_isOpen
-              ? 'Kitchen is now OPEN in database!'
-              : 'Kitchen is marked CLOSED in database!'),
+              ? 'Kitchen is now OPEN in PostgreSQL database!'
+              : 'Kitchen marked CLOSED in PostgreSQL database!'),
           backgroundColor: _isOpen ? Colors.green.shade700 : Colors.red.shade700,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -135,6 +183,80 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
       final menuSvc = MenuService();
       await menuSvc.toggleAvailability(itemId);
     } catch (_) {}
+  }
+
+  void _deleteDish(MenuItem item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(Icons.delete_forever_rounded, color: Colors.red.shade700, size: 24),
+            ),
+            const SizedBox(width: 12),
+            const Text('Delete Dish', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to delete "${item.name}"? This will permanently remove it from your menu and database.',
+          style: TextStyle(color: Colors.grey.shade700, fontSize: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel', style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || item.id == null) return;
+
+    try {
+      await MenuService().deleteItem(item.id!);
+      if (mounted) {
+        setState(() {
+          _menuItems.removeWhere((i) => i.id == item.id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Colors.black87,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text('${item.name} removed from menu 🗑️'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Colors.red.shade700,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text('Failed to delete dish: $e'),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
   }
 
   /// Collects the dish with the details craving search needs, then saves it under one of this restaurant's menu sections.
@@ -165,6 +287,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
         isVeg: input.isVeg,
         isAvailable: true,
         imageUrl: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=400&fit=crop&q=80',
+        restaurantId: restaurantId,
         categoryId: categoryId,
         spiceLevel: input.spiceLevel,
         servingTemp: input.servingTemp,
@@ -206,294 +329,852 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
       // loaded up front so the tab can show how many suggestions are waiting
       create: (ctx) => OwnerInsightsState(repository: ctx.read<OwnerInsightsRepository>())..load(),
       child: Scaffold(
-      backgroundColor: const Color(0xFFF7F8FA),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Top Header Bar
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 14.0),
+        backgroundColor: _bg,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildTopBar(restaurantTitle, restaurantAddress, ownerName),
+              _buildKitchenDutyBanner(),
+              _buildTabBar(),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator(color: _orange))
+                    : RefreshIndicator(
+                        color: _orange,
+                        onRefresh: _loadDatabaseDetails,
+                        child: TabBarView(
+                          controller: _tabController,
+                          children: [
+                            _buildLiveOrdersTab(),
+                            _buildMenuDishesTab(),
+                            OwnerInsightsTab(onAddDish: _addDishFromSuggestion),
+                            _buildStoreInfoTab(),
+                          ],
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ─── UNIFIED TOP BAR ────────────────────────────────────────────────────────
+  Widget _buildTopBar(String restaurantTitle, String restaurantAddress, String ownerName) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [_orangeDark, _orange, _orangeLight],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: _orange.withValues(alpha: 0.3),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Store Icon Box
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+            ),
+            child: const Icon(Icons.storefront_rounded, color: Colors.white, size: 22),
+          ),
+          const SizedBox(width: 10),
+          // Restaurant Title & DB Live
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        restaurantTitle,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.25),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.4)),
+                      ),
+                      child: const Text(
+                        "DB LIVE",
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF69F0AE),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        "$restaurantAddress • $ownerName",
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          // Refresh Button
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: Colors.white, size: 20),
+            onPressed: _loadDatabaseDetails,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(),
+            tooltip: "Reload Orders from Database",
+          ),
+          const SizedBox(width: 6),
+          // Uniform Role Switcher Button
+          ScaleTap(
+            onTap: () => RoleSwitcherDialog.show(context),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
               decoration: BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.04),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
+                color: Colors.white.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.swap_horiz_rounded, size: 15, color: Colors.white),
+                  SizedBox(width: 3),
+                  Text(
+                    "Role",
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
                   ),
                 ],
               ),
-              child: Row(
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── DEDICATED KITCHEN STATUS BANNER ────────────────────────────────────────
+  Widget _buildKitchenDutyBanner() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: _isOpen ? const Color(0xFF00C853) : Colors.red.shade600,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFFE64A19), Color(0xFFFF7043)],
-                      ),
-                      borderRadius: BorderRadius.circular(12),
+                  Text(
+                    _isOpen ? "KITCHEN OPEN • ACCEPTING ORDERS" : "KITCHEN CLOSED • NOT ACCEPTING",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: _isOpen ? Colors.green.shade800 : Colors.red.shade700,
+                      letterSpacing: 0.3,
                     ),
-                    child: const Icon(Icons.storefront_rounded, color: Colors.white, size: 24),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
+                  Text(
+                    _isOpen ? "Live on customer feed in Bangalore" : "Customers cannot place orders right now",
+                    style: TextStyle(fontSize: 10, color: Colors.grey.shade500),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          Switch.adaptive(
+            value: _isOpen,
+            activeColor: _orange,
+            onChanged: _toggleStoreStatus,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── UNIFIED TAB BAR ────────────────────────────────────────────────────────
+  Widget _buildTabBar() {
+    return Container(
+      color: Colors.white,
+      child: TabBar(
+        controller: _tabController,
+        isScrollable: false,
+        labelColor: _orange,
+        unselectedLabelColor: Colors.grey.shade600,
+        indicatorColor: _orange,
+        indicatorWeight: 3,
+        labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        unselectedLabelStyle: const TextStyle(fontSize: 13),
+        tabs: [
+          Tab(
+            icon: const Icon(Icons.receipt_long_rounded, size: 20),
+            text: "Live Orders (${_orders.length})",
+          ),
+          Tab(
+            icon: const Icon(Icons.restaurant_menu_rounded, size: 20),
+            text: "Menu (${_menuItems.length})",
+          ),
+          Tab(
+            icon: const Icon(Icons.trending_up_rounded, size: 20),
+            child: Builder(builder: (ctx) {
+              final n = ctx.watch<OwnerInsightsState>().suggestions.length;
+              return Text(n > 0 ? "Insights ($n)" : "Insights", key: const ValueKey('insights-tab-label'));
+            }),
+          ),
+          const Tab(
+            icon: Icon(Icons.storefront_outlined, size: 20),
+            text: "Store Info",
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── 1. LIVE ORDERS TAB ─────────────────────────────────────────────────────
+  Widget _buildLiveOrdersTab() {
+    // Watch CartState for real-time lifecycle synchronization
+    final cart = context.watch<CartState>();
+    final List<OrderModel> effectiveOrders = List<OrderModel>.from(_orders);
+
+    String cartStatusString = 'PLACED';
+    if (cart.currentStatus == OrderStatus.preparing) {
+      cartStatusString = 'PREPARING';
+    } else if (cart.currentStatus == OrderStatus.readyForPickup) {
+      cartStatusString = 'READY';
+    } else if (cart.currentStatus == OrderStatus.partnerAssigned) {
+      cartStatusString = 'PARTNER_ASSIGNED';
+    } else if (cart.currentStatus == OrderStatus.onTheWay) {
+      cartStatusString = 'OUT_FOR_DELIVERY';
+    } else if (cart.currentStatus == OrderStatus.delivered) {
+      cartStatusString = 'DELIVERED';
+    }
+
+    if (cart.hasActiveOrder) {
+      final targetId = cart.backendOrderId ?? 101;
+      final matchIndex = effectiveOrders.indexWhere((o) =>
+          o.orderId == targetId ||
+          (cart.backendOrderId == null && (o.orderId == 101 || effectiveOrders.length == 1)));
+      if (matchIndex != -1) {
+        effectiveOrders[matchIndex] = OrderModel(
+          orderId: effectiveOrders[matchIndex].orderId,
+          customerId: effectiveOrders[matchIndex].customerId,
+          restaurantId: effectiveOrders[matchIndex].restaurantId,
+          totalAmount: effectiveOrders[matchIndex].totalAmount > 0
+              ? effectiveOrders[matchIndex].totalAmount
+              : cart.recentOrderTotal,
+          status: cartStatusString,
+          orderDate: effectiveOrders[matchIndex].orderDate,
+        );
+      } else {
+        effectiveOrders.insert(
+          0,
+          OrderModel(
+            orderId: targetId,
+            customerId: 1,
+            restaurantId: _restaurant?.id ?? 1,
+            totalAmount: cart.recentOrderTotal > 0 ? cart.recentOrderTotal : 480.0,
+            status: cartStatusString,
+            orderDate: DateTime.now().toIso8601String(),
+          ),
+        );
+      }
+    }
+
+    final activeOrders = effectiveOrders.where((o) {
+      final s = (o.status ?? '').toUpperCase();
+      return !s.contains('DELIVERED') && !s.contains('CANCELLED');
+    }).toList();
+
+    return ListView(
+      padding: const EdgeInsets.all(16.0),
+      children: [
+        // Uniform KPI Grid
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          childAspectRatio: 1.45,
+          children: [
+            _buildKpiCard(
+              title: "Incoming Orders",
+              value: "${_orders.length}",
+              sub: "${activeOrders.length} active in kitchen",
+              icon: Icons.receipt_long_rounded,
+              colors: [const Color(0xFFE64A19), const Color(0xFFFF7043)],
+            ),
+            _buildKpiCard(
+              title: "Kitchen Status",
+              value: _isOpen ? "OPEN" : "CLOSED",
+              sub: "Live PostgreSQL",
+              icon: Icons.kitchen_rounded,
+              colors: [const Color(0xFF2E7D32), const Color(0xFF4CAF50)],
+            ),
+            _buildKpiCard(
+              title: "Menu Dishes",
+              value: "${_menuItems.length}",
+              sub: "${_menuItems.where((i) => i.isAvailable ?? true).length} in stock",
+              icon: Icons.menu_book_rounded,
+              colors: [const Color(0xFF00897B), const Color(0xFF26A69A)],
+            ),
+            _buildKpiCard(
+              title: "Store Rating",
+              value: "${_restaurant?.rating ?? 4.8} ★",
+              sub: "Customer rating",
+              icon: Icons.star_rounded,
+              colors: [const Color(0xFFF57F17), const Color(0xFFFFB300)],
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 18,
+                  decoration: BoxDecoration(color: _orange, borderRadius: BorderRadius.circular(2)),
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  "Incoming Customer Orders",
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: AppTheme.textDark,
+                  ),
+                ),
+              ],
+            ),
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded, size: 18, color: _orange),
+              onPressed: _loadDatabaseDetails,
+              tooltip: "Refresh Orders from Database",
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        if (effectiveOrders.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(32),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.grey.shade200),
+            ),
+            child: Center(
+              child: Column(
+                children: [
+                  Icon(Icons.inbox_rounded, size: 52, color: Colors.grey.shade400),
+                  const SizedBox(height: 12),
+                  const Text(
+                    "No Live Orders in Database",
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    "Orders placed by customers will stream here automatically.",
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          ...effectiveOrders.map((o) {
+            final status = (o.status ?? 'PLACED').toUpperCase();
+            final isDelivered = status.contains('DELIVERED') ||
+                (cart.hasActiveOrder &&
+                    cart.currentStatus == OrderStatus.delivered &&
+                    (o.orderId == cart.backendOrderId ||
+                        (cart.backendOrderId == null && (o.orderId == 101 || effectiveOrders.length == 1))));
+            final isReady = !isDelivered && (status == 'READY' || status == 'PARTNER_ASSIGNED');
+            final isPreparing = !isDelivered && status == 'PREPARING';
+            final isPlaced = !isDelivered && status == 'PLACED';
+            final isOutForDelivery = !isDelivered && (status == 'OUT_FOR_DELIVERY' || status == 'ON_THE_WAY');
+
+            Color statusColor = const Color(0xFFE65100);
+            if (isDelivered) {
+              statusColor = const Color(0xFF2E7D32);
+            } else if (isOutForDelivery) {
+              statusColor = const Color(0xFF00897B);
+            } else if (isReady) {
+              statusColor = const Color(0xFF00897B);
+            } else if (isPreparing) {
+              statusColor = const Color(0xFF1565C0);
+            }
+
+            final isBroadcastWaiting = !isDelivered &&
+                (cart.currentStatus == OrderStatus.readyForPickup ||
+                    (isReady &&
+                        cart.currentStatus != OrderStatus.partnerAssigned &&
+                        cart.currentStatus != OrderStatus.onTheWay &&
+                        cart.currentStatus != OrderStatus.delivered));
+            final isPartnerClaimed = !isDelivered &&
+                (cart.currentStatus == OrderStatus.partnerAssigned ||
+                    cart.currentStatus == OrderStatus.onTheWay);
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12.0),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Card Header
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.06),
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(16),
+                        topRight: Radius.circular(16),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: statusColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                isDelivered ? Icons.check_circle_rounded : Icons.receipt_rounded,
+                                color: statusColor,
+                                size: 16,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              "Order #${o.orderId ?? 101}",
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
+                            ),
+                          ],
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: statusColor.withValues(alpha: 0.3)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (isDelivered) ...[
+                                const Icon(Icons.check_circle_rounded, size: 13, color: Color(0xFF2E7D32)),
+                                const SizedBox(width: 4),
+                              ],
+                              Text(
+                                isDelivered
+                                    ? "DELIVERED ✓"
+                                    : isBroadcastWaiting
+                                        ? "BROADCASTED"
+                                        : isPartnerClaimed && isReady
+                                            ? "RIDER ASSIGNED"
+                                            : isOutForDelivery
+                                                ? "OUT FOR DELIVERY"
+                                                : status,
+                                style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Order info
+                  Padding(
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Flexible(
-                              child: Text(
-                                restaurantTitle,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: AppTheme.textDark,
+                            Row(
+                              children: [
+                                const Icon(Icons.currency_rupee_rounded, size: 16, color: _orange),
+                                const SizedBox(width: 4),
+                                Text(
+                                  o.totalAmount > 0
+                                      ? "Amount: ₹${o.totalAmount.toStringAsFixed(0)}"
+                                      : "Amount: ₹480 (Standard Order)",
+                                  style: const TextStyle(color: AppTheme.textDark, fontSize: 13, fontWeight: FontWeight.bold),
                                 ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                              ],
                             ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE64A19).withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: const Text(
-                                "DB LIVE",
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFE64A19),
-                                ),
-                              ),
+                            Text(
+                              o.orderDate != null && o.orderDate!.length >= 16
+                                  ? o.orderDate!.substring(11, 16)
+                                  : "Just now",
+                              style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
                             ),
                           ],
                         ),
-                        Text(
-                          "$restaurantAddress • $ownerName",
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: _isOpen ? Colors.green.shade700 : Colors.red.shade600,
-                            fontWeight: FontWeight.w600,
+                        const SizedBox(height: 8),
+                        if (isDelivered)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE8F5E9),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: const Color(0xFFA5D6A7)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(5),
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF2E7D32),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.check_rounded, size: 14, color: Colors.white),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        "Food Delivered Successfully! 🎉",
+                                        style: TextStyle(
+                                          color: Color(0xFF1B5E20),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        "Handover to customer completed by ${cart.riderName.isNotEmpty ? cart.riderName : 'Fleet Partner'} (OTP verified).",
+                                        style: const TextStyle(
+                                          color: Color(0xFF2E7D32),
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (isBroadcastWaiting)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFF3E0),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFFFB74D)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.sensors_rounded, size: 15, color: Color(0xFFE65100)),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    "Dropped to Delivery Fleet • First rider to accept will claim",
+                                    style: TextStyle(color: Colors.orange.shade900, fontSize: 11, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (isPartnerClaimed || isOutForDelivery)
+                          Row(
+                            children: [
+                              const Icon(Icons.two_wheeler_rounded, size: 16, color: Colors.teal),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  isOutForDelivery
+                                      ? "Out for Delivery: ${cart.riderName} • ${cart.riderVehicle}"
+                                      : "Claimed Rider: ${cart.riderName} • ${cart.riderVehicle}",
+                                  style: const TextStyle(color: Color(0xFF00695C), fontSize: 12, fontWeight: FontWeight.bold),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          )
+                        else
+                          Row(
+                            children: [
+                              const Icon(Icons.soup_kitchen_rounded, size: 16, color: Color(0xFF1565C0)),
+                              const SizedBox(width: 6),
+                              Text(
+                                "Kitchen Phase: Chef preparing dishes",
+                                style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                              ),
+                            ],
                           ),
-                          overflow: TextOverflow.ellipsis,
+                        const Divider(height: 20),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text("PostgreSQL Synced", style: TextStyle(fontSize: 11, color: Colors.grey)),
+                            if (isPlaced)
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF1565C0),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                icon: const Icon(Icons.soup_kitchen_rounded, size: 14),
+                                label: const Text("Accept & Cook", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                onPressed: () => _updateOrderStatus(o.orderId ?? 1, 'PREPARING'),
+                              )
+                            else if (isPreparing)
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _orange,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                icon: const Icon(Icons.campaign_rounded, size: 14),
+                                label: const Text("Dish Prepared • Drop to Fleet 📡", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                onPressed: () => _updateOrderStatus(o.orderId ?? 1, 'READY'),
+                              )
+                            else if (isReady)
+                              if (isBroadcastWaiting)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.shade50,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.orange.shade300),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange.shade800),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        "Awaiting Rider Claim...",
+                                        style: TextStyle(color: Colors.orange.shade900, fontSize: 11, fontWeight: FontWeight.bold),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF00897B),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  icon: const Icon(Icons.two_wheeler_rounded, size: 14),
+                                  label: Text("Handover to ${cart.riderName}", style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                  onPressed: () => _updateOrderStatus(o.orderId ?? 1, 'OUT_FOR_DELIVERY'),
+                                )
+                            else if (isDelivered)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2E7D32).withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFF2E7D32).withValues(alpha: 0.3)),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.check_circle_rounded, color: Color(0xFF2E7D32), size: 15),
+                                    SizedBox(width: 5),
+                                    Text(
+                                      "Delivered ✓",
+                                      style: TextStyle(color: Color(0xFF2E7D32), fontWeight: FontWeight.bold, fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              Text(
+                                status,
+                                style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                  // Refresh database button
-                  IconButton(
-                    icon: const Icon(Icons.refresh_rounded, color: AppTheme.textDark, size: 20),
-                    onPressed: _loadDatabaseDetails,
-                    tooltip: "Reload Database",
-                  ),
-                  // Switch Role button
-                  ScaleTap(
-                    onTap: () => RoleSwitcherDialog.show(context),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade100,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.grey.shade300),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.swap_horiz_rounded, size: 16, color: AppTheme.textDark),
-                          SizedBox(width: 4),
-                          Text(
-                            "Role",
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Store Toggle Switch
-                  Switch.adaptive(
-                    value: _isOpen,
-                    activeColor: const Color(0xFFE64A19),
-                    onChanged: _toggleStoreStatus,
-                  ),
                 ],
               ),
-            ),
-
-            // Tab Bar
-            Container(
-              color: Colors.white,
-              child: TabBar(
-                controller: _tabController,
-                indicatorColor: const Color(0xFFE64A19),
-                labelColor: const Color(0xFFE64A19),
-                unselectedLabelColor: Colors.grey.shade600,
-                indicatorWeight: 3,
-                tabs: [
-                  Tab(icon: const Icon(Icons.receipt_long_rounded), text: "Live Orders (${_deliveries.length})"),
-                  Tab(icon: const Icon(Icons.restaurant_menu_rounded), text: "Menu Dishes (${_menuItems.length})"),
-                  Tab(
-                    icon: const Icon(Icons.trending_up_rounded),
-                    child: Builder(builder: (ctx) {
-                      final n = ctx.watch<OwnerInsightsState>().suggestions.length;
-                      return Text(n > 0 ? "Insights ($n)" : "Insights", key: const ValueKey('insights-tab-label'));
-                    }),
-                  ),
-                  const Tab(icon: Icon(Icons.storefront_rounded), text: "Store Info"),
-                ],
-              ),
-            ),
-
-            // Tab Views
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: Color(0xFFE64A19)))
-                  : TabBarView(
-                      controller: _tabController,
-                      children: [
-                        _buildLiveOrdersTab(),
-                        _buildMenuDishesTab(),
-                        OwnerInsightsTab(onAddDish: _addDishFromSuggestion),
-                        _buildStoreInfoTab(),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
-      ),
+            );
+          }),
+      ],
     );
   }
 
-  // --- 1. Live Orders Tab ---
-  Widget _buildLiveOrdersTab() {
-    if (_deliveries.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.inbox_rounded, size: 54, color: Colors.grey.shade400),
-            const SizedBox(height: 12),
-            const Text(
-              "No Live Orders in Database",
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textDark),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              "Orders placed by customers will appear here automatically.",
-              style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              icon: const Icon(Icons.refresh),
-              label: const Text("Refresh Database"),
-              onPressed: _loadDatabaseDetails,
-            ),
-          ],
-        ),
-      );
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.all(16.0),
-      itemCount: _deliveries.length,
-      itemBuilder: (context, index) {
-        final d = _deliveries[index];
-        final status = d.status ?? 'PLACED';
-
-        Color statusColor = Colors.orange.shade700;
-        if (status.contains('DELIVERED')) statusColor = Colors.green.shade700;
-        if (status.contains('WAY')) statusColor = Colors.blue.shade700;
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 14.0),
-          padding: const EdgeInsets.all(16.0),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.grey.shade200),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.03),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
+  // ─── UNIFIED KPI CARD ────────────────────────────────────────────────────────
+  Widget _buildKpiCard({
+    required String title,
+    required String value,
+    required String sub,
+    required IconData icon,
+    required List<Color> colors,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: colors),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: Colors.white, size: 18),
+              ),
+              Text(
+                sub,
+                style: TextStyle(fontSize: 10, color: Colors.grey.shade500, fontWeight: FontWeight.w500),
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
-          child: Column(
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    "Order #${d.id ?? index + 101}",
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      status,
-                      style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11),
-                    ),
-                  ),
-                ],
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.textDark,
+                  height: 1.1,
+                ),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Icon(Icons.two_wheeler_rounded, size: 16, color: Colors.teal),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      "Delivery Partner: Active Rider Assigned",
-                      style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-              const Divider(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text("Status Synced with PostgreSQL", style: TextStyle(fontSize: 12, color: Colors.grey)),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFE64A19),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    ),
-                    onPressed: () async {
-                      try {
-                        final delSvc = DeliveryService();
-                        await delSvc.updateStatus(d.id ?? 1, 'READY_FOR_PICKUP');
-                        _loadDatabaseDetails();
-                      } catch (_) {}
-                    },
-                    child: const Text("Mark Ready", style: TextStyle(fontSize: 12, color: Colors.white)),
-                  ),
-                ],
+              const SizedBox(height: 1),
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.grey.shade600,
+                ),
               ),
             ],
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
-  // --- 2. Menu Dishes Tab ---
+  // ─── 2. MENU DISHES TAB ─────────────────────────────────────────────────────
   Widget _buildMenuDishesTab() {
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: const Color(0xFFE64A19),
-        icon: const Icon(Icons.add, color: Colors.white),
+        backgroundColor: _orange,
+        icon: const Icon(Icons.add_rounded, color: Colors.white),
         label: const Text("Add Dish to DB", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         onPressed: _showAddMenuItemDialog,
       ),
@@ -501,7 +1182,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
           ? Center(
               child: Text(
                 "No menu items in database yet.",
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 15),
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
               ),
             )
           : ListView.builder(
@@ -517,7 +1198,14 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.grey.shade200),
+                    border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.03),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
                   ),
                   child: Row(
                     children: [
@@ -538,7 +1226,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -547,56 +1235,76 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
                               children: [
                                 Icon(
                                   Icons.circle,
-                                  size: 12,
+                                  size: 11,
                                   color: item.isVeg == true ? Colors.green : Colors.red,
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 5),
                                 Expanded(
                                   child: Text(
                                     item.name,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 3),
                             Text(
                               item.description ?? '',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                              style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
                             ),
                             const SizedBox(height: 6),
                             Text(
                               "₹${item.price.toStringAsFixed(0)}",
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
-                                color: Color(0xFFE64A19),
-                                fontSize: 14,
+                                color: _orange,
+                                fontSize: 15,
                               ),
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          Switch.adaptive(
-                            value: isAvailable,
-                            activeColor: Colors.green,
-                            onChanged: (val) {
-                              if (item.id != null) {
-                                _toggleItemAvailability(item.id!, index, val);
-                              }
-                            },
-                          ),
-                          Text(
-                            isAvailable ? "In Stock" : "Out of Stock",
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: isAvailable ? Colors.green : Colors.red,
-                              fontWeight: FontWeight.bold,
+                          InkWell(
+                            onTap: item.id == null ? null : () => _deleteDish(item),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(Icons.delete_outline_rounded, color: Colors.red.shade400, size: 20),
                             ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                isAvailable ? "In Stock" : "Out of Stock",
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: isAvailable ? Colors.green.shade800 : Colors.red.shade700,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              Transform.scale(
+                                scale: 0.75,
+                                child: Switch.adaptive(
+                                  value: isAvailable,
+                                  activeColor: Colors.green,
+                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  onChanged: (val) {
+                                    if (item.id != null) {
+                                      _toggleItemAvailability(item.id!, index, val);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -608,7 +1316,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
     );
   }
 
-  // --- 3. Store Info Tab ---
+  // ─── 3. STORE INFO TAB ──────────────────────────────────────────────────────
   Widget _buildStoreInfoTab() {
     return ListView(
       padding: const EdgeInsets.all(16.0),
@@ -618,12 +1326,32 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.grey.shade200),
+            border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.03),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text("Database Entity Details", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: _orange.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.storefront_rounded, color: _orange, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  const Text("Database Entity Details", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                ],
+              ),
               const SizedBox(height: 14),
               _buildInfoRow("Restaurant ID", "${_restaurant?.id ?? 1}"),
               _buildInfoRow("Restaurant Name", _restaurant?.name ?? 'Spice Garden Bistro'),
@@ -641,7 +1369,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
 
   Widget _buildInfoRow(String title, String value) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6.0),
+      padding: const EdgeInsets.symmetric(vertical: 7.0),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [

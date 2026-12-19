@@ -163,10 +163,10 @@ class MenuItem {
   final bool? isAvailable;
   final String? imageUrl;
   final int? restaurantId;
+  final int? categoryId;
   final String? categoryName;
 
   /// Captured when the owner adds the dish; this is what craving search matches on.
-  final int? categoryId;
   final int? spiceLevel; // 0 (mild) .. 4 (very hot)
   final String? servingTemp; // HOT | COLD | ROOM
   final String? ingredients;
@@ -182,8 +182,8 @@ class MenuItem {
     this.isAvailable,
     this.imageUrl,
     this.restaurantId,
-    this.categoryName,
     this.categoryId,
+    this.categoryName,
     this.spiceLevel,
     this.servingTemp,
     this.ingredients,
@@ -197,6 +197,7 @@ class MenuItem {
     String? catName;
     if (j['category'] is Map<String, dynamic>) {
       final cat = j['category'] as Map<String, dynamic>;
+      catId = cat['id'] as int?;
       catName = cat['name'] ?? cat['categoryName'];
       catId = (cat['id'] ?? cat['categoryId']) as int?;
       if (cat['restaurant'] is Map<String, dynamic>) {
@@ -207,6 +208,10 @@ class MenuItem {
     } else if (j['categoryName'] is String) {
       catName = j['categoryName'] as String;
     }
+    catId ??= (j['categoryId'] as int?);
+    restId ??= (j['restaurantId'] as int?) ??
+        (j['restaurant'] is Map ? (j['restaurant'] as Map)['id'] as int? : null);
+
     return MenuItem(
       id: j['id'] ?? j['itemId'],
       name: j['name'] ?? j['itemName'] ?? '',
@@ -216,8 +221,8 @@ class MenuItem {
       isAvailable: j['isAvailable'] ?? j['available'] ?? true,
       imageUrl: j['imageUrl'] ?? j['image_url'],
       restaurantId: restId,
-      categoryName: catName,
       categoryId: catId,
+      categoryName: catName,
       spiceLevel: (j['spiceLevel'] as num?)?.toInt(),
       servingTemp: j['servingTemp']?.toString(),
       ingredients: j['ingredients']?.toString(),
@@ -240,6 +245,8 @@ class MenuItem {
         if (ingredients != null && ingredients!.isNotEmpty) 'ingredients': ingredients,
         if (mood != null && mood!.isNotEmpty) 'mood': mood,
         if (flavorTags != null) 'flavorTags': flavorTags,
+        if (restaurantId != null) 'restaurantId': restaurantId,
+        if (categoryName != null) 'categoryName': categoryName,
       };
 }
 
@@ -537,6 +544,7 @@ class OrderModel {
   final String? customerName;
   final String? customerEmail;
   final int? customerId;
+  final String? deliveryAddress;
   final List<dynamic>? items;
 
   OrderModel({
@@ -551,6 +559,7 @@ class OrderModel {
     this.customerName,
     this.customerEmail,
     this.customerId,
+    this.deliveryAddress,
     this.items,
   });
 
@@ -566,6 +575,7 @@ class OrderModel {
         customerName: j['customerName'],
         customerEmail: j['customerEmail'],
         customerId: j['customerId'],
+        deliveryAddress: j['deliveryAddress']?.toString() ?? j['customerAddress']?.toString(),
         items: j['items'] as List<dynamic>?,
       );
 
@@ -581,6 +591,7 @@ class OrderModel {
         if (customerName != null) 'customerName': customerName,
         if (customerEmail != null) 'customerEmail': customerEmail,
         if (customerId != null) 'customerId': customerId,
+        if (deliveryAddress != null) 'deliveryAddress': deliveryAddress,
         if (items != null) 'items': items,
       };
 }
