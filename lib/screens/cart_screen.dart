@@ -6,7 +6,9 @@ import '../widgets/primary_button.dart';
 import '../widgets/citrus_header.dart';
 import '../widgets/fade_in_wrapper.dart';
 import '../widgets/shimmer_placeholder.dart';
-import '../Services/session_provider.dart';
+import '../services/session_provider.dart';
+
+import '../models/food_item.dart';
 
 class CartScreen extends StatefulWidget {
   const CartScreen({super.key});
@@ -17,6 +19,16 @@ class CartScreen extends StatefulWidget {
 
 class _CartScreenState extends State<CartScreen> {
   bool _proceeding = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<CartState>().syncWithBackend();
+      }
+    });
+  }
 
   Future<void> _proceedToCheckout() async {
     final cart = context.read<CartState>();
@@ -288,9 +300,18 @@ class _CartScreenState extends State<CartScreen> {
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                               onPressed: () {
-                                if (cart.activeRestaurant != null) {
-                                  cart.addItem(item.foodItem, cart.activeRestaurant!);
-                                }
+                                final restaurant = cart.activeRestaurant ??
+                                    Restaurant(
+                                      id: 'rest_default',
+                                      name: 'Restaurant',
+                                      imageUrl: '',
+                                      rating: 4.5,
+                                      deliveryTime: '25-35 min',
+                                      deliveryFee: 29.0,
+                                      cuisineTags: [],
+                                      menu: [],
+                                    );
+                                cart.addItem(item.foodItem, restaurant);
                               },
                             ),
                           ],

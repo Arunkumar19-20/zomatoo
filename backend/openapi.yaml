@@ -1,0 +1,1603 @@
+openapi: 3.1.0
+info:
+  title: Cravey Food Delivery API
+  version: 2.0.0
+  description: >
+    Production REST API specification for the Cravey (formerly Zomatoo) Food Delivery platform.
+    Features JWT Authentication (access + refresh tokens), role-based access control,
+    dynamic restaurant search/filtering with pagination, nested menus, cart management,
+    IDOR-proof checkout, and webhook-driven payment processing.
+servers:
+  - url: http://localhost:8080
+    description: Local Development Server
+
+paths:
+  # ================= AUTHENTICATION =================
+  /api/auth/register:
+    post:
+      summary: Register a new customer or owner account
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: Registration initiated, verification token generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/login:
+    post:
+      summary: Authenticate with email and password
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Successfully authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/refresh:
+    post:
+      summary: Rotate refresh token and obtain new access token
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Tokens refreshed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/logout:
+    post:
+      summary: Revoke refresh token and logout
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '200':
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Logged out successfully
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/verify-email:
+    get:
+      summary: Verify account email address with raw token
+      tags: [Authentication]
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Email verified successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Email verified successfully
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/resend-verification:
+    post:
+      summary: Resend verification email for authenticated user
+      tags: [Authentication]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Verification token resent successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Verification email resent successfully.
+                  email:
+                    type: string
+                    example: user@example.com
+                  emailVerified:
+                    type: boolean
+                    example: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/forgot-password:
+    post:
+      summary: Request a password reset token
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: user@example.com
+      responses:
+        '200':
+          description: Password reset token sent/generated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  resetToken:
+                    type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/reset-password:
+    post:
+      summary: Reset account password using token
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Password reset and sessions invalidated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Password reset successfully
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  # ================= RESTAURANTS =================
+  /restaurants:
+    get:
+      summary: Search and filter restaurants with pagination
+      tags: [Restaurants]
+      parameters:
+        - name: cuisine
+          in: query
+          description: Filter by cuisine name (case-insensitive substring)
+          schema:
+            type: string
+        - name: minRating
+          in: query
+          description: Minimum rating threshold
+          schema:
+            type: number
+            format: float
+            example: 4.0
+        - name: isOpen
+          in: query
+          description: Filter by open status
+          schema:
+            type: boolean
+        - name: search
+          in: query
+          description: Search term across restaurant name and cuisine
+          schema:
+            type: string
+        - name: page
+          in: query
+          description: Zero-based page index
+          schema:
+            type: integer
+            default: 0
+        - name: size
+          in: query
+          description: Number of records per page
+          schema:
+            type: integer
+            default: 20
+        - name: sort
+          in: query
+          description: Sorting criteria (e.g. rating,desc or name,asc)
+          schema:
+            type: string
+            default: id,asc
+      responses:
+        '200':
+          description: Page of restaurants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageRestaurantDTO'
+
+  /restaurants/{id}:
+    get:
+      summary: Get restaurant details by ID
+      tags: [Restaurants]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restaurant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestaurantDTO'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /restaurants/{id}/menu:
+    get:
+      summary: Get full nested menu (categories and items) for a restaurant
+      tags: [Restaurants]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: List of menu categories with nested menu items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MenuCategoryDTO'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ================= CART =================
+  /cart:
+    get:
+      summary: Get current authenticated user's cart
+      tags: [Cart]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /cart/items:
+    post:
+      summary: Add an item or update quantity in cart
+      tags: [Cart]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemId, quantity]
+              properties:
+                itemId:
+                  type: integer
+                quantity:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponseDTO'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /cart/items/{id}:
+    delete:
+      summary: Remove a specific item from cart
+      tags: [Cart]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /cart/clear:
+    delete:
+      summary: Empty current authenticated user's cart
+      tags: [Cart]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Cart cleared successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ================= ORDERS =================
+  /orders:
+    get:
+      summary: Get authenticated user's order history
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /orders/my-orders:
+    get:
+      summary: Alias for GET /orders
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /orders/checkout:
+    post:
+      summary: Place order from current authenticated user's cart
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: restaurantId
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: reservationId
+          in: query
+          required: false
+          description: Optional Drop Reservation ID for direct 1-item drop checkout
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Order successfully placed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponseDTO'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden (e.g. Email not verified)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orders/{id}:
+    get:
+      summary: Get order details by ID (enforces ownership)
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /orders/{id}/status:
+    put:
+      summary: Update order status (Owner / Delivery Partner / Admin only)
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: status
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [PLACED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ================= PAYMENT =================
+  /payment/create:
+    post:
+      summary: Create Stripe payment intent for an authenticated order
+      tags: [Payments]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orderId
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /payment/confirm:
+    post:
+      summary: Confirm payment intent
+      tags: [Payments]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paymentIntentId]
+              properties:
+                paymentIntentId:
+                  type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  paymentId:
+                    type: integer
+
+  /payment/webhook:
+    post:
+      summary: Stripe webhook delivery (Idempotent signature verified)
+      tags: [Payments]
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Event processed or skipped if duplicate
+        '400':
+          description: Invalid payload or signature
+
+  /payment/refunds/failed:
+    get:
+      summary: Refunds that are still failing after automatic retries (Admin only)
+      description: Failed Stripe refunds are retried with back-off by the backend; whatever is listed here needs a human.
+      tags: [Payments]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Payments in REFUND_FAILED state
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    orderId:
+                      type: integer
+                    amount:
+                      type: number
+                    attempts:
+                      type: integer
+                    nextRetryAt:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ================= CRAVING SEARCH =================
+  /search/dishes:
+    get:
+      summary: Search dishes by craving (public)
+      description: |
+        Hybrid retrieval, no generation. "something sweet but also spicy" is split into facets, then embeddings, keywords
+        (BM25, typos tolerated), per-facet scores and flavor tags are merged with Reciprocal Rank Fusion. Filters found in the
+        text ("vegetarian", "under 300") are applied. Without the embedding model installed the response has `mode: KEYWORD`.
+      tags: [Search]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 200
+        - name: k
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+        - name: veg
+          in: query
+          schema:
+            type: boolean
+        - name: maxPrice
+          in: query
+          schema:
+            type: number
+        - name: openOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DishSearchResponse'
+        '400':
+          description: Query missing, shorter than 2 or longer than 200 characters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /menu-items/flavor-tags:
+    get:
+      summary: The fixed flavor vocabulary owners choose from
+      tags: [Search]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    label:
+                      type: string
+
+  /menu-items/suggest-tags:
+    post:
+      summary: Suggest flavor tags while an owner types a dish (nothing is saved)
+      tags: [Search]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                ingredients:
+                  type: string
+                categoryName:
+                  type: string
+      responses:
+        '200':
+          description: Suggestions with a confidence and the reasons behind each
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                    enum: [SEMANTIC, KEYWORD]
+                  suggestions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tag:
+                          type: string
+                        label:
+                          type: string
+                        confidence:
+                          type: number
+                        reasons:
+                          type: array
+                          items:
+                            type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /menu-items/{id}/tags:
+    get:
+      summary: Flavor tags of a dish (OWNER-confirmed or AUTO-suggested)
+      tags: [Search]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    tag:
+                      type: string
+                    label:
+                      type: string
+                    source:
+                      type: string
+                      enum: [OWNER, AUTO]
+                    confidence:
+                      type: number
+
+  /admin/search/status:
+    get:
+      summary: Search index status (Admin only)
+      tags: [Search]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: mode, model version, dish and vector counts
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/search/reindex:
+    post:
+      summary: Rebuild the search index from the database (Admin only)
+      tags: [Search]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Number of dishes indexed
+
+  /admin/search/seed:
+    post:
+      summary: Load the demo restaurants and 126 tagged dishes, idempotent (Admin only)
+      tags: [Search]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Counts of restaurants and dishes created
+
+  # ================= DROPS =================
+  /drops:
+    get:
+      summary: List upcoming and live drops
+      tags: [Drops]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DropResponseDTO'
+    post:
+      summary: Create a batch drop (Owner or Admin only)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDropRequestDTO'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /drops/{id}:
+    get:
+      summary: Get drop by ID
+      tags: [Drops]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResponseDTO'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Update a batch drop (Owner or Admin only)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDropRequestDTO'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Delete a batch drop (Owner or Admin only)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '204':
+          description: Drop deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /drops/{id}/reserve:
+    post:
+      summary: Reserve a slot in a live drop
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Existing active hold returned (idempotent reserve)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationResponseDTO'
+        '201':
+          description: Slot successfully reserved (held for `drops.hold-minutes`, default 10; checkout guarantees at least 5 more, in-flight payments extend it, hard cap 20 minutes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Conflict (already reserved or drop sold out/not live)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /drops/{id}/waitlist:
+    post:
+      summary: Join the waitlist of a sold-out live drop
+      description: |
+        FIFO queue. When a held or confirmed slot is released, cancelled or expires, the slot is handed straight to the
+        oldest WAITING entry as a HELD reservation (a few minutes to check out, see `drops.offer-minutes`); `reservedSlots`
+        never dips in between, so nobody can snipe it. Idempotent: joining twice returns the existing entry.
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '201':
+          description: On the waitlist (or already was)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaitlistEntryResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            `SLOTS_AVAILABLE` (reserve directly), `ALREADY_RESERVED` (you hold a slot), `WAITLIST_FULL`, `DROP_NOT_LIVE`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Leave the waitlist (gives back an offered slot to the next person)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '204':
+          description: Left the waitlist (also returned when there was nothing to leave)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /drops/waitlist/mine:
+    get:
+      summary: Get caller's live waitlist entries (WAITING with position, or OFFERED with the held reservation)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WaitlistEntryResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /drops/reservations/mine:
+    get:
+      summary: Get caller's active reservations (HELD or CONFIRMED)
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: List of active reservations for current user
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReservationResponseDTO'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /drops/reservations/{reservationId}:
+    delete:
+      summary: Release/cancel own reservation hold
+      tags: [Drops]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: reservationId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '204':
+          description: Reservation released successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden (Not your reservation)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Reservation not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (Reservation hold has expired or is already confirmed/used)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    BadRequest:
+      description: Bad Request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Forbidden
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource Not Found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate Limit Exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name:
+          type: string
+          example: Jane Doe
+        email:
+          type: string
+          format: email
+          example: jane@example.com
+        password:
+          type: string
+          format: password
+          example: StrongP@ssw0rd!
+        role:
+          type: string
+          enum: [CUSTOMER, OWNER, DELIVERY_PARTNER]
+          default: CUSTOMER
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: jane@example.com
+        password:
+          type: string
+          format: password
+          example: StrongP@ssw0rd!
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+
+    LogoutRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+        newPassword:
+          type: string
+
+    AuthResponse:
+      type: object
+      properties:
+        token:
+          type: string
+          description: Short-lived access JWT token (15 mins)
+        accessToken:
+          type: string
+          description: Alias for token
+        refreshToken:
+          type: string
+          description: Long-lived opaque refresh token (30 days)
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          example: 900
+        email:
+          type: string
+          example: jane@example.com
+        name:
+          type: string
+          example: Jane Doe
+        role:
+          type: string
+          example: CUSTOMER
+        emailVerified:
+          type: boolean
+          example: true
+
+    RestaurantDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        address:
+          type: string
+        rating:
+          type: number
+          format: float
+        open:
+          type: boolean
+        openingHours:
+          type: string
+        deliveryTime:
+          type: integer
+        imageUrl:
+          type: string
+        cuisine:
+          type: string
+        discount:
+          type: string
+        locationId:
+          type: integer
+        locationCity:
+          type: string
+
+    PageRestaurantDTO:
+      type: object
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/RestaurantDTO'
+        totalElements:
+          type: integer
+        totalPages:
+          type: integer
+        size:
+          type: integer
+        number:
+          type: integer
+        first:
+          type: boolean
+        last:
+          type: boolean
+        empty:
+          type: boolean
+
+    MenuItemDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: number
+          format: float
+        isVeg:
+          type: boolean
+        isAvailable:
+          type: boolean
+        imageUrl:
+          type: string
+        categoryId:
+          type: integer
+        categoryName:
+          type: string
+        restaurantId:
+          type: integer
+        restaurantName:
+          type: string
+
+    MenuCategoryDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItemDTO'
+
+    CartItemDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        cartId:
+          type: integer
+        itemId:
+          type: integer
+        name:
+          type: string
+        price:
+          type: number
+        quantity:
+          type: integer
+        subtotal:
+          type: number
+        imageUrl:
+          type: string
+
+    CartResponseDTO:
+      type: object
+      properties:
+        cartId:
+          type: integer
+        customerId:
+          type: integer
+        customerEmail:
+          type: string
+        restaurantId:
+          type: integer
+        restaurantName:
+          type: string
+        totalAmount:
+          type: number
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartItemDTO'
+
+    OrderItemDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        itemId:
+          type: integer
+        name:
+          type: string
+        price:
+          type: number
+        quantity:
+          type: integer
+        subtotal:
+          type: number
+        imageUrl:
+          type: string
+
+    OrderResponseDTO:
+      type: object
+      properties:
+        orderId:
+          type: integer
+        status:
+          type: string
+          example: PLACED
+        paymentStatus:
+          type: string
+          enum: [PENDING, PAID, FAILED]
+          example: PENDING
+        orderDate:
+          type: string
+          format: date-time
+        totalAmount:
+          type: number
+          format: float
+        restaurantId:
+          type: integer
+        restaurantName:
+          type: string
+        restaurantAddress:
+          type: string
+        restaurantImageUrl:
+          type: string
+        customerName:
+          type: string
+        customerEmail:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItemDTO'
+
+    PaymentResponseDTO:
+      type: object
+      properties:
+        clientSecret:
+          type: string
+        paymentIntentId:
+          type: string
+        amount:
+          type: number
+        currency:
+          type: string
+        orderId:
+          type: integer
+
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          enum: [DROP_NOT_FOUND, DROP_NOT_LIVE, SOLD_OUT, ALREADY_RESERVED, RESERVATION_NOT_FOUND, NOT_YOUR_RESERVATION, HOLD_EXPIRED, RESERVATION_ALREADY_USED, RATE_LIMIT_EXCEEDED, EMAIL_NOT_VERIFIED]
+          example: DROP_NOT_FOUND
+        message:
+          type: string
+          example: Drop not found
+        status:
+          type: integer
+          example: 400
+        error:
+          type: string
+          example: Bad Request
+
+    DropResponseDTO:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        description:
+          type: string
+        imageUrl:
+          type: string
+        price:
+          type: number
+          format: double
+        restaurantId:
+          type: integer
+          nullable: false
+        restaurantName:
+          type: string
+          nullable: true
+          example: Cravey Kitchen
+        menuItemId:
+          type: integer
+          nullable: true
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        totalSlots:
+          type: integer
+        remainingSlots:
+          type: integer
+        status:
+          type: string
+          enum: [SCHEDULED, LIVE, SOLD_OUT, ENDED]
+          example: LIVE
+        serverTime:
+          type: string
+          format: date-time
+
+    WaitlistEntryResponseDTO:
+      type: object
+      properties:
+        entryId:
+          type: integer
+        dropId:
+          type: integer
+        status:
+          type: string
+          enum: [WAITING, OFFERED]
+        position:
+          type: integer
+          description: 1-based place in line while WAITING; 0 once OFFERED
+        reservationId:
+          type: integer
+          nullable: true
+          description: The HELD reservation created for you when a slot was handed over (OFFERED only)
+        offerExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        serverTime:
+          type: string
+          format: date-time
+          description: Server clock; countdowns should be measured against it
+
+    DishSearchResponse:
+      type: object
+      properties:
+        query:
+          type: string
+        mode:
+          type: string
+          enum: [HYBRID, KEYWORD]
+        facets:
+          type: array
+          items:
+            type: string
+          description: How the craving was split, e.g. ["sweet", "spicy"]
+        flavors:
+          type: array
+          items:
+            type: string
+        vegOnly:
+          type: boolean
+        maxPrice:
+          type: number
+          nullable: true
+        total:
+          type: integer
+          description: Dishes that matched at all (hits holds the top k)
+        tookMs:
+          type: integer
+        hits:
+          type: array
+          items:
+            type: object
+            properties:
+              itemId:
+                type: integer
+              name:
+                type: string
+              description:
+                type: string
+              price:
+                type: number
+              veg:
+                type: boolean
+              imageUrl:
+                type: string
+                nullable: true
+              restaurantId:
+                type: integer
+              restaurantName:
+                type: string
+              restaurantOpen:
+                type: boolean
+              spiceLevel:
+                type: integer
+                nullable: true
+              servingTemp:
+                type: string
+                nullable: true
+              tags:
+                type: array
+                items:
+                  type: string
+              matchedTags:
+                type: array
+                items:
+                  type: string
+                description: The requested flavors this dish carries
+              score:
+                type: number
+                description: 0..1 relative to the best hit of this search
+              reasons:
+                type: array
+                items:
+                  type: string
+                description: Plain-language why, built from real matches only
+
+    ReservationResponseDTO:
+      type: object
+      properties:
+        reservationId:
+          type: integer
+        dropId:
+          type: integer
+        status:
+          type: string
+          enum: [HELD, CONFIRMED, CANCELLED, EXPIRED]
+          example: HELD
+        expiresAt:
+          type: string
+          format: date-time
+        orderId:
+          type: integer
+          nullable: true
+        serverTime:
+          type: string
+          format: date-time
+
+    CreateDropRequestDTO:
+      type: object
+      required: [title, price, totalSlots, restaurantId]
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        imageUrl:
+          type: string
+        price:
+          type: number
+          format: double
+        restaurantId:
+          type: integer
+        menuItemId:
+          type: integer
+          nullable: true
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        totalSlots:
+          type: integer
+

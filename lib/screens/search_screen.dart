@@ -3,8 +3,8 @@ import '../models/food_item.dart' as mock;
 import '../theme/app_theme.dart';
 import '../widgets/restaurant_card_vertical.dart';
 import '../widgets/shimmer_placeholder.dart';
-import '../Services/restaurant_service.dart';
-import '../Services/menu_service.dart';
+import '../services/restaurant_service.dart';
+import '../services/menu_service.dart';
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});

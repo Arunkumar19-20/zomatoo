@@ -4,15 +4,19 @@ import '../models/cart_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/primary_button.dart';
 import '../widgets/citrus_header.dart';
-import '../widgets/scale_tap.dart';
-import '../widgets/fade_in_wrapper.dart';
-import '../widgets/shimmer_placeholder.dart';
-import '../Services/session_provider.dart';
-import '../Services/coupon_service.dart';
+import '../widgets/checkout/checkout_address_card.dart';
+import '../widgets/checkout/payment_method_selector.dart';
+import '../widgets/checkout/order_summary_card.dart';
+import '../controllers/checkout_controller.dart';
+import '../services/session_provider.dart';
+import '../services/payment_service.dart';
+import '../services/coupon_service.dart';
 import '../models/models.dart';
 
 class CheckoutScreen extends StatefulWidget {
-  const CheckoutScreen({super.key});
+  final CheckoutController? controller;
+
+  const CheckoutScreen({super.key, this.controller});
 
   @override
   State<CheckoutScreen> createState() => _CheckoutScreenState();
@@ -81,6 +85,95 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     super.dispose();
   }
 
+  void _showPaymentFailedDialog(String message) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.error_outline, color: Colors.red),
+            SizedBox(width: 8),
+            Text('Payment Failed', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          ],
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(fontSize: 14),
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primaryColor,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showUnverifiedEmailDialog(SessionProvider session) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.mark_email_unread_outlined, color: AppTheme.primaryColor),
+            SizedBox(width: 8),
+            Text('Verify Your Email', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          ],
+        ),
+        content: const Text(
+          'Please verify your email address before placing an order. A verification link is needed to activate your account.',
+          style: TextStyle(fontSize: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primaryColor,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              Navigator.of(ctx).pop();
+              try {
+                await session.resendVerification();
+                if (mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: const Text('Verification link sent! Please check your inbox.'),
+                      backgroundColor: Colors.green.shade700,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text('Could not send verification email: $e'),
+                      backgroundColor: Colors.red.shade600,
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Resend Verification Email', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showEditAddressDialog(BuildContext context, CartState cart) {
     _addressController.text = cart.deliveryAddress;
     showDialog(
@@ -114,56 +207,27 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
-  Widget _buildPaymentOptionCard(String method, IconData icon, CartState cart) {
-    final isSelected = cart.paymentMethod == method;
-    return ScaleTap(
-      onTap: () => cart.setPaymentMethod(method),
-      child: Container(
-        width: 100,
-        margin: const EdgeInsets.only(right: 12),
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected ? AppTheme.primaryColor : Colors.grey.shade200,
-            width: isSelected ? 2 : 1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              blurRadius: 6,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              color: isSelected ? AppTheme.primaryColor : Colors.grey.shade500,
-              size: 24,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              method,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? AppTheme.primaryColor : AppTheme.textDark,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartState>();
+    final controller = widget.controller != null
+        ? widget.controller!
+        : context.watch<CheckoutController>();
+
+    if (widget.controller != null) {
+      return ListenableBuilder(
+        listenable: widget.controller!,
+        builder: (context, _) => _buildScaffold(context, cart, widget.controller!),
+      );
+    }
+
+    return _buildScaffold(context, cart, controller);
+  }
+
+  Widget _buildScaffold(BuildContext context, CartState cart, CheckoutController controller) {
+    final isProcessing = controller.isProcessing;
+    final statusText = controller.statusText;
+    final isPlacingOrder = cart.isPlacingOrder;
 
     return Scaffold(
       backgroundColor: AppTheme.scaffoldBackground,
@@ -194,64 +258,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // Delivery Address Section
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            "Delivery Address",
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                          ),
-                          IconButton(
-                            onPressed: () => _showEditAddressDialog(context, cart),
-                            icon: const Icon(Icons.edit_outlined, size: 18, color: AppTheme.primaryColor),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.04),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                          border: Border.all(color: Colors.grey.shade100),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.location_on_rounded, color: AppTheme.primaryColor, size: 24),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    "Home Address",
-                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    cart.deliveryAddress,
-                                    style: TextStyle(color: Colors.grey.shade600, fontSize: 12, height: 1.4),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  const Text(
-                                    "Alternate Address",
-                                    style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                      CheckoutAddressCard(
+                        address: cart.deliveryAddress,
+                        onEditAddress: () => _showEditAddressDialog(context, cart),
                       ),
                       const SizedBox(height: 20),
 
@@ -365,118 +374,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       const SizedBox(height: 20),
 
                       // Payment Method Section
-                      Text(
-                        "Payment Method",
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                      ),
-                      const SizedBox(height: 12),
-                      
-                      // Payment choices list
-                      SizedBox(
-                        height: 90,
-                        child: ListView(
-                          scrollDirection: Axis.horizontal,
-                          children: [
-                            _buildPaymentOptionCard("Google Pay (UPI)", Icons.account_balance_wallet_rounded, cart),
-                            _buildPaymentOptionCard("PhonePe", Icons.phone_android_rounded, cart),
-                            _buildPaymentOptionCard("Paytm", Icons.qr_code_2_rounded, cart),
-                            _buildPaymentOptionCard("Credit / Debit Card", Icons.credit_card_rounded, cart),
-                            _buildPaymentOptionCard("Cash on Delivery", Icons.payments_rounded, cart),
-                          ],
-                        ),
+                      PaymentMethodSelector(
+                        selectedMethod: cart.paymentMethod,
+                        onMethodSelected: cart.setPaymentMethod,
                       ),
                       const SizedBox(height: 20),
 
-                      // Order Summary Section (lists items in cart)
-                      Text(
-                        "Order Summary",
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                      ),
-                      const SizedBox(height: 12),
-                      
-                      // Cart items display list
-                      ListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: cart.items.length,
-                        itemBuilder: (context, index) {
-                          final item = cart.items[index];
-                          return FadeInWrapper(
-                            index: index,
-                            child: Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: Colors.grey.shade100),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withOpacity(0.04),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Image.network(
-                                      item.foodItem.imageUrl,
-                                      width: 50,
-                                      height: 50,
-                                      fit: BoxFit.cover,
-                                      loadingBuilder: (context, child, loadingProgress) {
-                                        if (loadingProgress == null) return child;
-                                        return const ShimmerPlaceholder(
-                                          width: 50,
-                                          height: 50,
-                                          borderRadius: 12,
-                                        );
-                                      },
-                                      errorBuilder: (context, error, stackTrace) => Container(
-                                        width: 50,
-                                        height: 50,
-                                        color: Colors.grey.shade100,
-                                        child: const Icon(Icons.broken_image, size: 20, color: Colors.grey),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          "${item.quantity}x ${item.foodItem.name}",
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          item.foodItem.description,
-                                          style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    "₹${item.totalPrice.toStringAsFixed(2)}",
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
+                      // Order Summary Section
+                      OrderSummaryCard(
+                        items: cart.items,
+                        subtotal: cart.subtotal,
+                        deliveryFee: cart.deliveryFee,
+                        serviceFee: cart.serviceFee,
+                        total: (cart.total + _tipAmount - _couponDiscount).clamp(0, double.infinity),
                       ),
                       const SizedBox(height: 16),
 
@@ -579,90 +489,77 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 16),
-
-                      // Cost breakdowns
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: Colors.grey.shade100),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.04),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          children: [
-                            _buildSummaryRow("Item Total", cart.subtotal),
-                            _buildSummaryRow("Delivery Fee", cart.deliveryFee),
-                            _buildSummaryRow("Platform Fee", 5.0),
-                            _buildSummaryRow("GST and Restaurant Charges", cart.subtotal * 0.05),
-                            if (_tipAmount > 0)
-                              _buildSummaryRow("Delivery Partner Tip", _tipAmount),
-                            if (_couponDiscount > 0)
-                              _buildSummaryRow("Promo Discount", -_couponDiscount),
-                            const SizedBox(height: 8),
-                            const Divider(color: AppTheme.dividerColor),
-                            const SizedBox(height: 8),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text(
-                                  "To Pay",
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textDark),
-                                ),
-                                Text(
-                                  "₹${(cart.subtotal + cart.deliveryFee + 5.0 + (cart.subtotal * 0.05) + _tipAmount - _couponDiscount).clamp(0, double.infinity).toStringAsFixed(2)}",
-                                  style: const TextStyle(
-                                    color: AppTheme.primaryColor,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 19,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
                       const SizedBox(height: 32),
 
                       // Place Order button
                       PrimaryButton(
-                        text: cart.isPlacingOrder ? "Placing Order..." : "Place Order",
-                        onPressed: cart.isPlacingOrder
+                        text: isProcessing
+                            ? (statusText.isNotEmpty ? statusText : "Processing Payment...")
+                            : (isPlacingOrder ? "Placing Order..." : "Place Order"),
+                        onPressed: (isProcessing || isPlacingOrder)
                             ? () {}
                             : () async {
-                                final session =
-                                    context.read<SessionProvider>();
+                                final session = context.read<SessionProvider>();
                                 final customerId = session.customerId;
-                                final restaurantId =
-                                    cart.activeRestaurant?.backendId;
-                                // Capture navigator/scaffold before the await gap
+                                final restaurantId = cart.activeRestaurant?.backendId;
                                 final nav = Navigator.of(context);
-                                final messenger =
-                                    ScaffoldMessenger.of(context);
+                                final messenger = ScaffoldMessenger.of(context);
+
                                 final success = await cart.placeOrder(
                                   customerId: customerId,
                                   restaurantId: restaurantId,
                                 );
-                                if (mounted) {
-                                  if (success) {
-                                    nav.pushReplacementNamed('/tracking');
+
+                                if (!mounted) return;
+
+                                if (!success) {
+                                  if (cart.isEmailNotVerified) {
+                                    _showUnverifiedEmailDialog(session);
                                   } else {
                                     messenger.showSnackBar(
                                       SnackBar(
                                         content: Text(
-                                          cart.orderError ??
-                                              'Failed to place order. Please try again.',
+                                          cart.orderError ?? 'Failed to place order. Please try again.',
                                         ),
                                         backgroundColor: Colors.red.shade600,
                                       ),
                                     );
+                                  }
+                                  return;
+                                }
+
+                                // If backend order was created, initiate payment:
+                                if (cart.lastCreatedOrder != null && cart.lastCreatedOrder!.orderId != null) {
+                                  final orderId = cart.lastCreatedOrder!.orderId!;
+                                  final paid = await controller.processPayment(orderId);
+
+                                  if (!mounted) return;
+
+                                  if (paid) {
+                                    if (controller.pollStatus == PaymentPollStatus.paid) {
+                                      messenger.showSnackBar(
+                                        SnackBar(
+                                          content: const Text('Payment successful! Your order has been placed.'),
+                                          backgroundColor: Colors.green.shade700,
+                                        ),
+                                      );
+                                    } else {
+                                      messenger.showSnackBar(
+                                        SnackBar(
+                                          content: const Text("Payment processing, we'll confirm shortly."),
+                                          backgroundColor: Colors.orange.shade700,
+                                        ),
+                                      );
+                                    }
+                                    nav.pushReplacementNamed('/tracking');
+                                  } else {
+                                    _showPaymentFailedDialog(
+                                      controller.errorMessage ?? 'Payment was not completed. Please retry your payment.',
+                                    );
+                                  }
+                                } else {
+                                  if (mounted) {
+                                    nav.pushReplacementNamed('/tracking');
                                   }
                                 }
                               },
@@ -708,19 +605,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             activeIcon: Icon(Icons.person_rounded),
             label: "Profile",
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryRow(String label, double amount) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: TextStyle(color: Colors.grey.shade500, fontSize: 13, fontWeight: FontWeight.w600)),
-          Text("₹${amount.toStringAsFixed(2)}", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark)),
         ],
       ),
     );
@@ -795,12 +679,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       ),
     );
   }
-
   void _showProfileDialog() {
     final session = context.read<SessionProvider>();
-    final name  = session.user?.name  ?? session.user?.email?.split('@').first ?? 'User';
+    final name = session.user?.name ?? session.user?.email?.split('@').first ?? 'User';
     final email = session.user?.email ?? 'Not signed in';
-    final role  = session.user?.role  ?? '';
+    final role = session.user?.role ?? '';
 
     showDialog(
       context: context,
@@ -811,7 +694,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(name,  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 4),
             Text(email, style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
             if (role.isNotEmpty) ...[

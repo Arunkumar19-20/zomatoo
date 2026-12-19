@@ -10,8 +10,11 @@ class AppTheme {
   static const Color accentColor = Color(0xFFFFD54F); // Golden Yellow
   static const Color scaffoldBackground = Color(0xFFF4F4F4);
   static const Color cardBackground = Colors.white;
-
-  static const Color textDark = Color(0xFF1A1A1A);
+  // Bitezy/Figma tokens (sampled from the design file): headings are warm brown, chips a stronger orange
+  static const Color textBrown = Color(0xFF5C3E27);
+  static const Color chipOrange = Color(0xFFFF6D00);
+  static const Color freshGreen = Color(0xFF8CC63E);
+  static const Color textDark = Color(0xFF1A1A1A); // Soft charcoal gray
   static const Color textLight = Color(0xFF757575);
   static const Color textLightest = Color(0xFF9E9E9E);
 

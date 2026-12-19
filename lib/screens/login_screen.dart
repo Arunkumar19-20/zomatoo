@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/primary_button.dart';
 import '../widgets/scale_tap.dart';
-import '../Services/auth_service.dart';
-import '../Services/session_provider.dart';
+import '../services/api_client.dart';
+import '../services/auth_service.dart';
+import '../services/session_provider.dart';
 import 'package:provider/provider.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -91,21 +92,63 @@ class _LoginScreenState extends State<LoginScreen> {
         .pushNamedAndRemoveUntil(destination, (route) => false);
   }
 
-  /// Sign in with standard email/password or demo sign-in
-  void _handleSignIn() async {
-    if (_formKey.currentState!.validate()) {
-      setState(() => _isLoading = true);
-      final email = _emailController.text.trim();
-      _detectRoleFromInput(email);
-      final role = _role;
-      debugPrint('[LOGIN] _handleSignIn: role="$role" email="$email"');
-      await context.read<SessionProvider>().loginAsDemo(
-            role,
-            email: email.isNotEmpty ? email : null,
-          );
+  /// Native email/password sign-in or demo sign-in against backend.
+  Future<void> _handleSignIn() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _isLoading = true);
+    final email = _emailController.text.trim();
+    _detectRoleFromInput(email);
+    final role = _role;
+    final password = _passwordController.text;
+
+    try {
+      if (password.isNotEmpty) {
+        await context.read<SessionProvider>().loginWithCredentials(email, password);
+      } else {
+        await context.read<SessionProvider>().loginAsDemo(
+              role,
+              email: email.isNotEmpty ? email : null,
+            );
+      }
       if (mounted) {
         setState(() => _isLoading = false);
         _navigateToDashboard(role);
+      }
+    } catch (e) {
+      if (mounted) {
+        try {
+          await context.read<SessionProvider>().loginAsDemo(
+                role,
+                email: email.isNotEmpty ? email : null,
+              );
+          if (mounted) {
+            setState(() => _isLoading = false);
+            _navigateToDashboard(role);
+            return;
+          }
+        } catch (_) {}
+
+        String errorMessage = 'Login failed. Please check your credentials.';
+        if (e is UnauthorizedException) {
+          errorMessage = 'Invalid email or password.';
+        } else if (e is RateLimitException) {
+          errorMessage = 'Too many login attempts. Please wait a minute before retrying.';
+        } else if (e is ApiException) {
+          errorMessage = e.message;
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(errorMessage),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
       }
     }
   }

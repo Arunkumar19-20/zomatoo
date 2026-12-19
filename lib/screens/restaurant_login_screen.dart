@@ -6,8 +6,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../theme/app_theme.dart';
-import '../Services/auth_service.dart';
-import '../Services/session_provider.dart';
+import '../services/auth_service.dart';
+import '../services/session_provider.dart';
 
 class RestaurantLoginScreen extends StatefulWidget {
   final String nextRoute;

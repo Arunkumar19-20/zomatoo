@@ -1,10 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../theme/app_theme.dart';
-import '../Services/session_provider.dart';
-import '../Services/restaurant_service.dart';
-import '../Services/menu_service.dart';
-import '../Services/order_service.dart';
+import '../services/session_provider.dart';
+import '../services/restaurant_service.dart';
+import '../services/menu_service.dart';
+import '../services/order_service.dart';
+import '../services/dish_search_service.dart';
+import '../services/api_client.dart';
+import '../widgets/owner/add_dish_dialog.dart';
+import '../widgets/owner/insights_tab.dart';
+import '../models/insights_models.dart';
+import '../models/owner_insights_state.dart';
+import '../repositories/insights_repository.dart';
 import '../models/models.dart';
 import '../models/cart_state.dart';
 import '../widgets/scale_tap.dart';
@@ -35,7 +42,7 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     _loadDatabaseDetails();
   }
 
@@ -252,236 +259,64 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
     }
   }
 
-  void _showAddMenuItemDialog() async {
-    // Fetch categories for this restaurant so the new dish gets linked properly
-    List<MenuCategory> categories = [];
-    if (_restaurant?.id != null) {
-      try {
-        categories = await MenuService().getCategoriesByRestaurant(_restaurant!.id!);
-      } catch (_) {}
+  /// Collects the dish with the details craving search needs, then saves it under one of this restaurant's menu sections.
+  Future<bool> _showAddMenuItemDialog({int? restaurantId, NewDishInitial? initial}) async {
+    restaurantId ??= _restaurant?.id;
+    final menuSvc = MenuService();
+    var categories = <MenuCategory>[];
+    if (restaurantId != null) {
+      categories = await menuSvc.getCategoriesByRestaurant(restaurantId).catchError((_) => <MenuCategory>[]);
     }
-    // Fallback: fetch all categories if restaurant-specific fetch fails
-    if (categories.isEmpty) {
-      try {
-        categories = await MenuService().getAllCategories();
-      } catch (_) {}
+    if (!mounted) return false;
+
+    final input = await showAddDishDialog(context, tags: DishSearchService(), categories: categories, initial: initial);
+    if (input == null || !mounted) return false;
+
+    setState(() => _loading = true);
+    try {
+      var categoryId = input.categoryId;
+      if (categoryId == null && restaurantId != null) {
+        // a restaurant without menu sections yet: create the first one
+        final created = await menuSvc.createCategory(restaurantId, MenuCategory(name: 'Mains', displayOrder: 1));
+        categoryId = created.id;
+      }
+      final saved = await menuSvc.saveItem(MenuItem(
+        name: input.name,
+        price: input.price,
+        description: input.description,
+        isVeg: input.isVeg,
+        isAvailable: true,
+        imageUrl: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=400&fit=crop&q=80',
+        restaurantId: restaurantId,
+        categoryId: categoryId,
+        spiceLevel: input.spiceLevel,
+        servingTemp: input.servingTemp,
+        ingredients: input.ingredients,
+        mood: input.mood,
+        flavorTags: input.flavorTags,
+      ));
+      if (mounted) {
+        setState(() {
+          if (restaurantId == _restaurant?.id) _menuItems.insert(0, saved);
+          _loading = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Dish saved. Customers can find it by craving right away.')));
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e is ApiException ? e.message : 'Could not save the dish.')));
+      }
+      _loadDatabaseDetails();
+      return false;
     }
-    // Auto-create category if none exists so items always link properly to this restaurant
-    if (categories.isEmpty && _restaurant?.id != null) {
-      try {
-        final defCat = await MenuService().createCategory(
-          _restaurant!.id!,
-          MenuCategory(name: 'Main Menu', displayOrder: 1),
-        );
-        categories = [defCat];
-      } catch (_) {}
-    }
-
-    if (!mounted) return;
-
-    final nameCtrl = TextEditingController();
-    final priceCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    bool isVeg = true;
-    int? selectedCategoryId = categories.isNotEmpty ? categories.first.id : null;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (dlgCtx, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-          title: const Row(
-            children: [
-              Icon(Icons.restaurant_menu_rounded, color: _orange),
-              SizedBox(width: 8),
-              Text('Add Dish to DB', style: TextStyle(fontWeight: FontWeight.bold)),
-            ],
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Category Dropdown
-                  if (categories.isNotEmpty)
-                    DropdownButtonFormField<int>(
-                      value: selectedCategoryId,
-                      decoration: const InputDecoration(
-                        labelText: 'Category *',
-                        prefixIcon: Icon(Icons.category_rounded),
-                      ),
-                      items: categories
-                          .map((c) => DropdownMenuItem<int>(
-                                value: c.id,
-                                child: Text(c.name),
-                              ))
-                          .toList(),
-                      onChanged: (val) => setDlgState(() => selectedCategoryId = val),
-                    ),
-                  if (categories.isNotEmpty) const SizedBox(height: 12),
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Dish Name *',
-                      hintText: 'e.g. Paneer Butter Masala',
-                      prefixIcon: Icon(Icons.fastfood_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: priceCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Price (₹) *',
-                      hintText: 'e.g. 240',
-                      prefixIcon: Icon(Icons.currency_rupee_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: descCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Description',
-                      hintText: 'Rich creamy tomato gravy with cottage cheese',
-                      prefixIcon: Icon(Icons.description_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  const Text('Food Type *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark)),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDlgState(() => isVeg = true),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            decoration: BoxDecoration(
-                              color: isVeg ? Colors.green.withValues(alpha: 0.12) : Colors.grey.shade100,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isVeg ? Colors.green : Colors.grey.shade300,
-                                width: isVeg ? 1.5 : 1,
-                              ),
-                            ),
-                            child: const Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.circle, color: Colors.green, size: 12),
-                                SizedBox(width: 6),
-                                Text('Veg', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDlgState(() => isVeg = false),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            decoration: BoxDecoration(
-                              color: !isVeg ? Colors.red.withValues(alpha: 0.12) : Colors.grey.shade100,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: !isVeg ? Colors.red : Colors.grey.shade300,
-                                width: !isVeg ? 1.5 : 1,
-                              ),
-                            ),
-                            child: const Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.circle, color: Colors.red, size: 12),
-                                SizedBox(width: 6),
-                                Text('Non-Veg', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _orange,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('Save to DB', style: TextStyle(fontWeight: FontWeight.bold)),
-              onPressed: () async {
-                if (nameCtrl.text.isNotEmpty && priceCtrl.text.isNotEmpty) {
-                  final newDish = MenuItem(
-                    name: nameCtrl.text.trim(),
-                    price: double.tryParse(priceCtrl.text) ?? 200.0,
-                    description: descCtrl.text.trim(),
-                    isVeg: isVeg,
-                    isAvailable: true,
-                    imageUrl: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=400&fit=crop&q=80',
-                    restaurantId: _restaurant?.id,
-                    categoryId: selectedCategoryId,
-                  );
-
-                  Navigator.of(ctx).pop();
-                  setState(() => _loading = true);
-
-                  try {
-                    final menuSvc = MenuService();
-                    final saved = await menuSvc.saveItem(newDish, categoryId: selectedCategoryId);
-                    setState(() {
-                      _menuItems.removeWhere((item) => item.id == saved.id);
-                      _menuItems.insert(0, saved);
-                      _loading = false;
-                    });
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          behavior: SnackBarBehavior.floating,
-                          backgroundColor: _orange,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          content: Text('${newDish.name} added to database ✅'),
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                    }
-                  } catch (e) {
-                    debugPrint('[ADD DISH ERROR] $e');
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          behavior: SnackBarBehavior.floating,
-                          backgroundColor: Colors.red.shade700,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          content: Text('Failed to add dish: $e'),
-                          duration: const Duration(seconds: 4),
-                        ),
-                      );
-                    }
-                    _loadDatabaseDetails();
-                  }
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
   }
+
+  /// An Insights suggestion's add-dish button: the normal form, prefilled, for the restaurant the suggestion is about.
+  Future<bool> _addDishFromSuggestion(OwnerSuggestion s) => _showAddMenuItemDialog(
+        restaurantId: s.restaurantId,
+        initial: NewDishInitial(name: s.payload.suggestedName, description: s.payload.description, flavorTags: s.payload.flavorTags),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -490,31 +325,36 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
     final restaurantTitle = _restaurant?.name ?? 'Spice Garden Bistro';
     final restaurantAddress = _restaurant?.address ?? 'Bellandur, Bangalore';
 
-    return Scaffold(
-      backgroundColor: _bg,
-      body: SafeArea(
-        child: Column(
-          children: [
-            _buildTopBar(restaurantTitle, restaurantAddress, ownerName),
-            _buildKitchenDutyBanner(),
-            _buildTabBar(),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: _orange))
-                  : RefreshIndicator(
-                      color: _orange,
-                      onRefresh: _loadDatabaseDetails,
-                      child: TabBarView(
-                        controller: _tabController,
-                        children: [
-                          _buildLiveOrdersTab(),
-                          _buildMenuDishesTab(),
-                          _buildStoreInfoTab(),
-                        ],
+    return ChangeNotifierProvider(
+      // loaded up front so the tab can show how many suggestions are waiting
+      create: (ctx) => OwnerInsightsState(repository: ctx.read<OwnerInsightsRepository>())..load(),
+      child: Scaffold(
+        backgroundColor: _bg,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildTopBar(restaurantTitle, restaurantAddress, ownerName),
+              _buildKitchenDutyBanner(),
+              _buildTabBar(),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator(color: _orange))
+                    : RefreshIndicator(
+                        color: _orange,
+                        onRefresh: _loadDatabaseDetails,
+                        child: TabBarView(
+                          controller: _tabController,
+                          children: [
+                            _buildLiveOrdersTab(),
+                            _buildMenuDishesTab(),
+                            OwnerInsightsTab(onAddDish: _addDishFromSuggestion),
+                            _buildStoreInfoTab(),
+                          ],
+                        ),
                       ),
-                    ),
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -738,6 +578,13 @@ class _RestaurantDashboardScreenState extends State<RestaurantDashboardScreen>
           Tab(
             icon: const Icon(Icons.restaurant_menu_rounded, size: 20),
             text: "Menu (${_menuItems.length})",
+          ),
+          Tab(
+            icon: const Icon(Icons.trending_up_rounded, size: 20),
+            child: Builder(builder: (ctx) {
+              final n = ctx.watch<OwnerInsightsState>().suggestions.length;
+              return Text(n > 0 ? "Insights ($n)" : "Insights", key: const ValueKey('insights-tab-label'));
+            }),
           ),
           const Tab(
             icon: Icon(Icons.storefront_outlined, size: 20),

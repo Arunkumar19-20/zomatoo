@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../Services/session_provider.dart';
-import '../Services/delivery_service.dart';
-import '../Services/order_service.dart';
+import '../services/session_provider.dart';
+import '../services/delivery_service.dart';
+import '../services/order_service.dart';
 import '../models/models.dart';
 import '../models/cart_state.dart';
 import '../widgets/scale_tap.dart';
@@ -32,6 +32,7 @@ class _AvailablePickupJob {
     required this.orderAmount,
     required this.riderPayout,
     required this.items,
+    // ignore: unused_element_parameter
     this.deliveryId,
     this.timeAgo = 'Food Ready Just Now',
     this.distanceKm = 2.4,

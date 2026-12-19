@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/food_item.dart' as mock;
@@ -8,12 +9,19 @@ import '../widgets/scale_tap.dart';
 import '../widgets/fade_in_wrapper.dart';
 import '../widgets/shimmer_placeholder.dart';
 import '../widgets/role_switcher_dialog.dart';
+import '../services/restaurant_service.dart';
+import '../services/menu_service.dart';
+import '../services/session_provider.dart';
+import '../models/drop_state.dart';
+import '../models/dish_search_models.dart';
+import '../models/dish_search_state.dart';
+import '../widgets/search/dish_results_section.dart';
+import '../widgets/search/trending_chips.dart';
+import '../widgets/drops/drops_section.dart';
+import '../widgets/drops/hold_banner.dart';
 import '../widgets/offer_banner_carousel.dart';
 import '../widgets/restaurant_card_vertical.dart';
 import '../widgets/veg_filter_toggle.dart';
-import '../Services/restaurant_service.dart';
-import '../Services/menu_service.dart';
-import '../Services/session_provider.dart';
 
 String _restaurantImage(int? id, String name) {
   final n = name.toLowerCase();
@@ -59,6 +67,22 @@ String? _restaurantDiscount(int? id) {
   }
 }
 
+mock.Restaurant _adaptRestaurant(api.Restaurant r) {
+  return mock.Restaurant(
+    id: 'api_${r.id}',
+    name: r.name,
+    address: r.address,
+    imageUrl: _restaurantImage(r.id, r.name),
+    rating: r.rating?.toDouble() ?? 4.8,
+    deliveryTime: r.deliveryTime > 0 ? '${r.deliveryTime} min' : '30 min',
+    deliveryFee: 29.0,
+    cuisineTags: _restaurantCuisines(r.name, const []),
+    discountText: r.isOpen == false ? 'Closed' : _restaurantDiscount(r.id),
+    menu: const [],
+    backendId: r.id,
+  );
+}
+
 String _iconForCategory(String name) {
   final n = name.toLowerCase();
   if (n.contains('biryani')) return '🥘';
@@ -85,14 +109,20 @@ class _HomeScreenState extends State<HomeScreen> {
   String _selectedCategory = "";
   String _searchQuery = "";
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  Timer? _debounceTimer;
   int _navBarIndex = 0;
   VegFilter _vegFilter = VegFilter.all;
   bool _topRatedOnly = false;
 
-  // Database / backend data
+  // Database / backend data & pagination
   List<mock.Restaurant> _apiRestaurants = [];
   List<Map<String, String>> _categories = mock.mockCategories;
   bool _loading = true;
+  bool _loadingMore = false;
+  int _currentPage = 0;
+  bool _hasMore = true;
+  DropState? _dropState;
 
   static const Color _orangeDark = Color(0xFFD84315);
   static const Color _orange = Color(0xFFE65100);
@@ -101,16 +131,53 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _loadRestaurants();
+    _scrollController.addListener(_onScroll);
+    _loadRestaurants(reset: true);
+    // Live drops, the caller's slot hold and waitlist position stay fresh while the home screen is open.
+    _dropState = context.read<DropState>()..retainPolling();
   }
 
   @override
   void dispose() {
+    _dropState?.releasePolling();
     _searchController.dispose();
+    _scrollController.dispose();
+    _debounceTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _loadRestaurants() async {
+  void _onScroll() {
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 200 &&
+        !_loading &&
+        !_loadingMore &&
+        _hasMore) {
+      _loadMoreRestaurants();
+    }
+  }
+
+  void _pickTrending(String query) {
+    _searchController.text = query;
+    _searchController.selection = TextSelection.collapsed(offset: query.length);
+    _onSearchChanged(query);
+  }
+
+  void _onSearchChanged(String value) {
+    // craving search (hybrid retrieval on the backend); it debounces itself
+    context.read<DishSearchState>().onQueryChanged(value);
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(const Duration(milliseconds: 300), () {
+      setState(() {
+        _searchQuery = value;
+      });
+      _loadRestaurants(reset: true);
+    });
+  }
+
+  Future<void> _loadRestaurants({bool reset = false}) async {
+    if (reset) {
+      _currentPage = 0;
+      _hasMore = true;
+    }
     setState(() {
       _loading = true;
     });
@@ -194,6 +261,48 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _loadMoreRestaurants() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final nextPage = _currentPage + 1;
+      final svc = RestaurantService();
+      final results = await svc.getAll(
+        page: nextPage,
+        size: 10,
+        search: _searchQuery.isNotEmpty ? _searchQuery : null,
+      );
+      if (mounted) {
+        setState(() {
+          _currentPage = nextPage;
+          _apiRestaurants.addAll(results.map(_adaptRestaurant));
+          _hasMore = results.length >= 10;
+          _loadingMore = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  /// Opens the restaurant that serves a dish from the craving results.
+  void _openDish(DishHit hit) {
+    mock.Restaurant? restaurant;
+    for (final r in _apiRestaurants) {
+      if (r.backendId == hit.restaurantId) {
+        restaurant = r;
+        break;
+      }
+    }
+    if (restaurant == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${hit.restaurantName ?? 'That restaurant'} is still loading. Try again in a moment.')),
+      );
+      return;
+    }
+    Navigator.of(context).pushNamed('/restaurant', arguments: restaurant);
+  }
+
   List<mock.Restaurant> get _displayRestaurants {
     return _apiRestaurants.where((restaurant) {
       bool matchesCategory = true;
@@ -236,8 +345,9 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             RefreshIndicator(
               color: _orange,
-              onRefresh: _loadRestaurants,
+              onRefresh: () => _loadRestaurants(reset: true),
               child: SingleChildScrollView(
+                controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -245,11 +355,88 @@ class _HomeScreenState extends State<HomeScreen> {
                     // Unified Premium Header
                     _buildUnifiedHeader(),
 
+                    // Email verification banner
+                    Consumer<SessionProvider>(
+                      builder: (context, session, _) {
+                        if (session.isLoggedIn && !session.isEmailVerified) {
+                          return Container(
+                            margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              border: Border.all(color: Colors.amber.shade400),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800, size: 24),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Verify your email to unlock order checkout.',
+                                    style: TextStyle(
+                                      color: Colors.amber.shade900,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () async {
+                                    try {
+                                      await session.resendVerification();
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(content: Text('Verification email sent! Check your inbox.')),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Failed to resend: $e')),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  child: const Text('Resend', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        return const SizedBox.shrink();
+                      },
+                    ),
+
+                    // Rising searches & craving search results
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TrendingChips(onPick: _pickTrending),
+                          DishResultsSection(onOpen: _openDish),
+                        ],
+                      ),
+                    ),
+
                     // Promotional Banners Carousel
                     const SizedBox(height: 14),
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 16),
                       child: OfferBannerCarousel(),
+                    ),
+
+                    // Active drop slot hold (countdown) and limited-drop row
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          HoldBanner(),
+                          DropsSection(),
+                        ],
+                      ),
                     ),
 
                     // "What's on your mind?" (Categories)
@@ -263,15 +450,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     _buildFilterBar(),
 
                     // Restaurants Section
-                    const SizedBox(height: 18),
-                    _buildSectionHeader(
-                      "Top Restaurants in Bangalore",
-                      "${_displayRestaurants.length} places accepting orders",
-                    ),
-                    const SizedBox(height: 10),
+                    if (!(context.watch<DishSearchState>().active && !_loading && _displayRestaurants.isEmpty)) ...[
+                      const SizedBox(height: 18),
+                      _buildSectionHeader(
+                        "Top Restaurants in Bangalore",
+                        "${_displayRestaurants.length} places accepting orders",
+                      ),
+                      const SizedBox(height: 10),
 
-                    // Restaurant Cards List
-                    _buildRestaurantsFeed(),
+                      // Restaurant Cards List
+                      _buildRestaurantsFeed(),
+                    ],
 
                     // Bottom padding for cart banner and nav bar
                     SizedBox(height: (cartCount > 0 || cartState.hasActiveOrder) ? 100 : 40),
@@ -437,10 +626,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             child: TextField(
               controller: _searchController,
-              onChanged: (val) => setState(() => _searchQuery = val),
+              onChanged: _onSearchChanged,
               style: const TextStyle(fontSize: 14, color: AppTheme.textDark),
               decoration: InputDecoration(
-                hintText: "Search 'Biryani', 'Pizza', 'Rolls'...",
+                hintText: "Search dishes, or describe a craving...",
                 hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
                 prefixIcon: const Icon(Icons.search_rounded, color: _orange, size: 22),
                 suffixIcon: Row(
@@ -451,6 +640,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         icon: const Icon(Icons.clear_rounded, size: 18, color: Colors.grey),
                         onPressed: () {
                           _searchController.clear();
+                          context.read<DishSearchState>().clear();
                           setState(() => _searchQuery = "");
                         },
                       ),
